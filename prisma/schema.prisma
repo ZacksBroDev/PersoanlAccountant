@@ -1,0 +1,238 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// Single user - but structured professionally
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String   @map("password_hash")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+  
+  sessions     Session[]
+  accounts     Account[]
+  imports      Import[]
+  rules        Rule[]
+  
+  @@map("users")
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  userId    String   @map("user_id")
+  token     String   @unique
+  expiresAt DateTime @map("expires_at")
+  createdAt DateTime @default(now()) @map("created_at")
+  ipAddress String?  @map("ip_address")
+  userAgent String?  @map("user_agent")
+  
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  @@index([token])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+// Rate limiting for login attempts
+model LoginAttempt {
+  id        String   @id @default(cuid())
+  ipAddress String   @map("ip_address")
+  email     String
+  success   Boolean
+  createdAt DateTime @default(now()) @map("created_at")
+  
+  @@index([ipAddress, createdAt])
+  @@index([email, createdAt])
+  @@map("login_attempts")
+}
+
+model Account {
+  id          String   @id @default(cuid())
+  userId      String   @map("user_id")
+  name        String   @default("Primary Account")
+  accountType String   @default("checking") @map("account_type")
+  currency    String   @default("USD")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+  
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  transactions Transaction[]
+  
+  @@map("accounts")
+}
+
+model Import {
+  id          String   @id @default(cuid())
+  userId      String   @map("user_id")
+  filename    String
+  checksum    String   // SHA-256 of raw CSV for quick duplicate detection
+  rowCount    Int      @map("row_count")
+  rawCsvText  String   @map("raw_csv_text") @db.Text
+  createdAt   DateTime @default(now()) @map("created_at")
+  
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  transactions Transaction[]
+  
+  @@unique([userId, checksum])
+  @@map("imports")
+}
+
+model Transaction {
+  id                    String    @id @default(cuid())
+  accountId             String    @map("account_id")
+  importId              String?   @map("import_id")
+  date                  DateTime  @db.Date
+  amount                Decimal   @db.Decimal(12, 2)
+  direction             String    // "income" or "expense"
+  rawDescription        String    @map("raw_description")
+  normalizedDescription String    @map("normalized_description")
+  fingerprint           String    @unique // SHA-256 for deduplication
+  merchantId            String?   @map("merchant_id")
+  categoryId            String?   @map("category_id")
+  notes                 String?
+  createdAt             DateTime  @default(now()) @map("created_at")
+  updatedAt             DateTime  @updatedAt @map("updated_at")
+  
+  account   Account   @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  import    Import?   @relation(fields: [importId], references: [id], onDelete: SetNull)
+  merchant  Merchant? @relation(fields: [merchantId], references: [id], onDelete: SetNull)
+  category  Category? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  ruleRuns  RuleRun[]
+  tags      TransactionTag[]
+  
+  @@index([date])
+  @@index([merchantId])
+  @@index([categoryId])
+  @@index([accountId])
+  @@map("transactions")
+}
+
+model Merchant {
+  id               String   @id @default(cuid())
+  name             String   @unique
+  normalizedName   String   @unique @map("normalized_name")
+  defaultCategoryId String? @map("default_category_id")
+  isSubscription   Boolean  @default(false) @map("is_subscription")
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+  
+  defaultCategory  Category?        @relation(fields: [defaultCategoryId], references: [id], onDelete: SetNull)
+  aliases          MerchantAlias[]
+  transactions     Transaction[]
+  
+  @@map("merchants")
+}
+
+model MerchantAlias {
+  id                    String   @id @default(cuid())
+  merchantId            String   @map("merchant_id")
+  rawDescription        String   @unique @map("raw_description") // Original description that maps to this merchant
+  normalizedDescription String   @map("normalized_description")
+  createdAt             DateTime @default(now()) @map("created_at")
+  
+  merchant Merchant @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  
+  @@index([normalizedDescription])
+  @@map("merchant_aliases")
+}
+
+model Category {
+  id          String   @id @default(cuid())
+  name        String   
+  parentId    String?  @map("parent_id")
+  color       String   @default("#6366f1")
+  icon        String?
+  isIncome    Boolean  @default(false) @map("is_income")
+  sortOrder   Int      @default(0) @map("sort_order")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+  
+  parent       Category?     @relation("CategoryHierarchy", fields: [parentId], references: [id], onDelete: SetNull)
+  children     Category[]    @relation("CategoryHierarchy")
+  transactions Transaction[]
+  budgets      Budget[]
+  merchants    Merchant[]
+  
+  @@unique([name, parentId])
+  @@map("categories")
+}
+
+model Budget {
+  id            String   @id @default(cuid())
+  categoryId    String   @map("category_id")
+  month         DateTime @db.Date // First day of month
+  plannedAmount Decimal  @map("planned_amount") @db.Decimal(12, 2)
+  notes         String?
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+  
+  category Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  
+  @@unique([categoryId, month])
+  @@index([month])
+  @@map("budgets")
+}
+
+model Tag {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  color     String   @default("#9ca3af")
+  createdAt DateTime @default(now()) @map("created_at")
+  
+  transactions TransactionTag[]
+  
+  @@map("tags")
+}
+
+model TransactionTag {
+  transactionId String @map("transaction_id")
+  tagId         String @map("tag_id")
+  createdAt     DateTime @default(now()) @map("created_at")
+  
+  transaction Transaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  tag         Tag         @relation(fields: [tagId], references: [id], onDelete: Cascade)
+  
+  @@id([transactionId, tagId])
+  @@map("transaction_tags")
+}
+
+model Rule {
+  id             String   @id @default(cuid())
+  userId         String   @map("user_id")
+  name           String
+  priority       Int      @default(0) // Lower = higher priority
+  enabled        Boolean  @default(true)
+  conditionsJson Json     @map("conditions_json")
+  actionsJson    Json     @map("actions_json")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+  
+  user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  ruleRuns RuleRun[]
+  
+  @@index([userId, enabled, priority])
+  @@map("rules")
+}
+
+// Audit log for rule applications
+model RuleRun {
+  id            String   @id @default(cuid())
+  ruleId        String   @map("rule_id")
+  transactionId String   @map("transaction_id")
+  appliedAt     DateTime @default(now()) @map("applied_at")
+  actionsTaken  Json     @map("actions_taken") // What changes were made
+  
+  rule        Rule        @relation(fields: [ruleId], references: [id], onDelete: Cascade)
+  transaction Transaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  
+  @@index([ruleId])
+  @@index([transactionId])
+  @@index([appliedAt])
+  @@map("rule_runs")
+}
